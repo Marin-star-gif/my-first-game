@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Penalty Shootout</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1d14;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{width:min(100vw,150vh);height:auto;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none}
+</style>
+</head>
+<body>
+<canvas id="game" width="900" height="600"></canvas>
+<script>
+// ===== SETTINGS: change these numbers to change the game! =====
+const LIVES = 3;            // misses allowed
+const KEEPER_SPEED = 330;   // how fast the goalkeeper starts
+const KEEPER_FASTER = 18;   // extra speed after every goal
+const SHIRT = '#ffb703';    // goalkeeper shirt colour
+
+const c = document.getElementById('game'), g = c.getContext('2d');
+const GOAL = {l:200, r:700, t:130, b:330};   // the goal: left, right, top, bottom
+const START = {x:450, y:520};                // where the ball starts
+
+let state = 'aim';   // aim -> power -> fly -> result (or over)
+let aim = {x:450, y:230}, power = 0, charge = 0;
+let score = 0, lives = LIVES, best = 0, time = 0;
+let ball, shot, keeper, message = '', wait = 0;
+try { best = Number(localStorage.getItem('penaltyBest')) || 0; } catch (e) {}
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function nextShot() {
+  ball = {x:START.x, y:START.y, r:24, spin:0};
+  keeper = {x:450, y:262, tilt:0};
+  power = charge = 0;
+  state = 'aim';
+}
+function newGame() { score = 0; lives = LIVES; nextShot(); }
+
+function shoot() {
+  // Too much power sends the ball up and over the bar
+  const over = Math.max(0, power - 0.88) * 1500;
+  const to = {x:aim.x, y:aim.y - over};
+  // The keeper guesses. More goals = better guesses
+  const smart = Math.random() < Math.min(0.85, 0.5 + score * 0.03);
+  const dive = smart ? {x:to.x, y:to.y}
+                     : {x:GOAL.l + 40 + Math.random() * 420, y:180 + Math.random() * 120};
+  dive.x = clamp(dive.x, 230, 670);
+  dive.y = clamp(dive.y, 175, 285);
+  shot = {to, dive, t:0, length:0.95 - 0.5 * power};
+  state = 'fly';
+}
+
+function finishShot() {
+  const x = shot.to.x, y = shot.to.y;
+  const inside = x > GOAL.l + 12 && x < GOAL.r - 12 && y > GOAL.t + 12;
+  const saved = inside && Math.hypot((x - keeper.x) * 0.9, (y - keeper.y) * 0.8) < 62;
+  if (inside && !saved) { score++; message = 'GOAL!'; }
+  else { lives--; message = saved ? 'SAVED!' : 'MISSED!'; }
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem('penaltyBest', best); } catch (e) {}
+  }
+  wait = 1.2;
+  state = 'result';
+}
+
+function update(dt) {
+  time += dt;
+  if (state === 'aim' || state === 'power') keeper.x = 450 + Math.sin(time * 2.5) * 35;
+  if (state === 'power') {
+    charge += dt * 1.1;
+    power = 1 - Math.abs(1 - charge % 2);     // goes up and down
+  }
+  if (state === 'fly') {
+    shot.t += dt;
+    const p = Math.min(1, shot.t / shot.length);
+    ball.x = START.x + (shot.to.x - START.x) * p;
+    ball.y = START.y + (shot.to.y - START.y) * p - Math.sin(p * Math.PI) * 30;
+    ball.r = 24 - 11 * p;
+    ball.spin += dt * 14;
+    if (shot.t > 0.15) {                       // keeper reaction time
+      const dx = shot.dive.x - keeper.x, dy = shot.dive.y - keeper.y;
+      const d = Math.hypot(dx, dy), step = (KEEPER_SPEED + score * KEEPER_FASTER) * dt;
+      if (d > 1) { const k = Math.min(1, step / d); keeper.x += dx * k; keeper.y += dy * k; }
+      keeper.tilt = clamp((keeper.x - 450) / 150, -1.2, 1.2);
+    }
+    if (p === 1) finishShot();
+  }
+  if (state === 'result') {
+    wait -= dt;
+    if (wait <= 0) { if (lives > 0) nextShot(); else state = 'over'; }
+  }
+}
+
+function text(s, x, y, size, colour, align) {
+  g.font = '800 ' + size + 'px system-ui, Arial, sans-serif';
+  g.textAlign = align || 'center';
+  g.lineWidth = size / 7; g.lineJoin = 'round';
+  g.strokeStyle = 'rgba(5,25,15,.75)'; g.strokeText(s, x, y);
+  g.fillStyle = colour; g.fillText(s, x, y);
+}
+function line(x1, y1, x2, y2) { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); }
+
+function drawField() {
+  g.fillStyle = '#12324a'; g.fillRect(0, 0, 900, 330);
+  const crowd = ['#e76f51', '#e9c46a', '#8ecae6', '#f1faee', '#457b9d'];
+  for (let row = 0; row < 9; row++) for (let i = 0; i < 46; i++) {
+    const jump = state === 'result' && message === 'GOAL!' ? Math.abs(Math.sin(time * 12 + i * 2 + row)) * 7 : 0;
+    g.fillStyle = crowd[(i * 7 + row * 3) % 5]; g.globalAlpha = 0.5;
+    g.beginPath(); g.arc(i * 20 + row % 2 * 10, 62 + row * 27 - jump, 7, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+  for (let i = 0; i < 6; i++) { g.fillStyle = i % 2 ? '#2f9e44' : '#2b8a3e'; g.fillRect(0, 330 + i * 45, 900, 45); }
+  g.strokeStyle = 'rgba(255,255,255,.8)'; g.lineWidth = 4;
+  line(0, 331, 900, 331); line(110, 331, 40, 450); line(790, 331, 860, 450); line(40, 450, 860, 450);
+  g.fillStyle = '#fff'; g.beginPath(); g.ellipse(450, 543, 12, 4, 0, 0, 7); g.fill();
+}
+function drawGoal() {
+  g.fillStyle = 'rgba(8,25,35,.6)'; g.fillRect(200, 130, 500, 200);
+  g.strokeStyle = 'rgba(255,255,255,.28)'; g.lineWidth = 1.5;
+  for (let x = 220; x < 700; x += 20) line(x, 130, x, 330);
+  for (let y = 150; y < 330; y += 20) line(200, y, 700, y);
+  g.strokeStyle = '#fff'; g.lineWidth = 10; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(200, 330); g.lineTo(200, 130); g.lineTo(700, 130); g.lineTo(700, 330); g.stroke();
+}
+function drawKeeper() {
+  g.save(); g.translate(keeper.x, keeper.y); g.rotate(keeper.tilt); g.lineCap = 'round';
+  g.strokeStyle = '#1d3557'; g.lineWidth = 13; line(-9, 28, -13, 62); line(9, 28, 13, 62);
+  g.strokeStyle = SHIRT; g.lineWidth = 12;
+  const up = state === 'fly' || state === 'result' ? -58 : -8;
+  line(-17, -14, -36, up); line(17, -14, 36, up);
+  g.fillStyle = SHIRT; g.fillRect(-20, -22, 40, 54);
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(-36, up, 9, 0, 7); g.arc(36, up, 9, 0, 7); g.fill();
+  g.fillStyle = '#e0ac7e'; g.beginPath(); g.arc(0, -38, 15, 0, 7); g.fill();
+  g.fillStyle = '#3b2417'; g.beginPath(); g.arc(0, -42, 15, Math.PI, 0); g.fill();
+  g.restore();
+}
+function drawBall() {
+  g.save(); g.translate(ball.x, ball.y); g.rotate(ball.spin);
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, ball.r, 0, 7); g.fill();
+  g.strokeStyle = '#222'; g.lineWidth = 1.5; g.stroke(); g.fillStyle = '#222';
+  g.beginPath(); g.arc(0, 0, ball.r * 0.3, 0, 7); g.fill();
+  for (let i = 0; i < 5; i++) {
+    const a = i * Math.PI * 0.4;
+    g.beginPath(); g.arc(Math.cos(a) * ball.r * 0.75, Math.sin(a) * ball.r * 0.75, ball.r * 0.17, 0, 7); g.fill();
+  }
+  g.restore();
+}
+
+function draw() {
+  drawField(); drawGoal(); drawKeeper();
+  if (state === 'aim' || state === 'power') {
+    g.strokeStyle = '#ff4d4d'; g.lineWidth = 4;
+    g.beginPath(); g.arc(aim.x, aim.y, 16, 0, 7); g.stroke();
+    line(aim.x - 24, aim.y, aim.x + 24, aim.y); line(aim.x, aim.y - 24, aim.x, aim.y + 24);
+  }
+  drawBall();
+  if (state === 'power') {
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(296, 564, 308, 26);
+    g.fillStyle = power > 0.88 ? '#ff4d4d' : power > 0.6 ? '#51cf66' : '#ffd43b';
+    g.fillRect(300, 568, 300 * power, 18);
+  }
+  text('Goals: ' + score, 20, 40, 28, '#fff', 'left');
+  text('Best: ' + best, 450, 40, 28, '#ffd43b');
+  text('Lives: ' + lives, 880, 40, 28, '#fff', 'right');
+  if (state === 'aim' && score === 0 && lives === LIVES)
+    text('Aim, hold to charge, let go on GREEN', 450, 425, 28, '#fff');
+  if (state === 'result') text(message, 450, 430, 76, message === 'GOAL!' ? '#69db7c' : '#ff8787');
+  if (state === 'over') {
+    g.fillStyle = 'rgba(5,20,12,.75)'; g.fillRect(0, 0, 900, 600);
+    text('GAME OVER', 450, 240, 76, '#fff');
+    text('You scored ' + score, 450, 315, 40, '#ffd43b');
+    text('Click or tap to play again', 450, 385, 28, '#fff');
+  }
+}
+
+function point(e) {
+  const b = c.getBoundingClientRect();
+  aim.x = clamp((e.clientX - b.left) / b.width * 900, 140, 760);
+  aim.y = clamp((e.clientY - b.top) / b.height * 600, 90, 312);
+}
+c.addEventListener('pointermove', e => { if (state === 'aim' || state === 'power') point(e); });
+c.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (state === 'over') { newGame(); return; }
+  if (state === 'aim') { point(e); charge = power = 0; state = 'power'; }
+});
+addEventListener('pointerup', () => { if (state === 'power') shoot(); });
+addEventListener('pointercancel', () => { if (state === 'power') state = 'aim'; });
+c.addEventListener('contextmenu', e => e.preventDefault());
+
+newGame();
+let last = performance.now();
+function loop(now) {
+  update(Math.min(0.033, Math.max(0, (now - last) / 1000)));
+  last = now; draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
